@@ -6,8 +6,8 @@ cd "$(dirname "$0")"
 APP_NAME="Wave"                 # display name (keep in sync with Brand.name in Sources/WaveCore/Brand.swift)
 EXEC_NAME="Wave"                # SwiftPM executable product
 BUNDLE_ID="com.marklkasdorf.wave"
-VERSION="1.4.0"
-BUILD="7"
+VERSION="1.5.1"
+BUILD="9"
 MIN_OS="14.0"
 
 DIST="dist"
@@ -15,8 +15,8 @@ APP="$DIST/$APP_NAME.app"
 DMG="$DIST/$APP_NAME.dmg"
 
 echo "==> Building release binary"
-swift build -c release
-BIN="$(swift build -c release --show-bin-path)/$EXEC_NAME"
+swift build -c release --arch arm64 --arch x86_64
+BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/$EXEC_NAME"
 
 echo "==> Generating icon"
 ICONSET="$DIST/AppIcon.iconset"
@@ -56,7 +56,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$APP/Contents/Info.plist"
 
+echo "==> Embedding Sparkle updater"
+./Scripts/embed-updater.sh "$APP" wave
+
 echo "==> Signing"
+# Sign the embedded Sparkle framework on its own first (its own code, not the app's stable
+# identity). Deep-signing the outer app with a fixed custom requirement (below) invalidates
+# nested code if it isn't already signed — same fix as the LTFI updater proof.
+codesign --force --deep --sign - "$APP/Contents/Frameworks/Sparkle.framework"
 # Stable identity so macOS keeps Camera/Accessibility permissions across updates.
 ./Scripts/setup-signing.sh
 KC="$PWD/.signing/wave.keychain-db"
@@ -67,7 +74,9 @@ if security find-identity -v -p codesigning "$KC" | grep -q "Wave Dev"; then
 else
   # The self-signed cert isn't trusted yet (needs a one-time GUI approval: Scripts/trust-signing.sh).
   # Fallback: ad-hoc signature carrying a FIXED designated requirement, identical on every build.
-  codesign --force --deep -s - -r="designated => identifier \"$BUNDLE_ID\"" "$APP"
+  # Not --deep: the framework is already signed above, and --deep here would overwrite it with
+  # this same custom requirement, which breaks nested code validation.
+  codesign --force -s - -r="designated => identifier \"$BUNDLE_ID\"" "$APP"
   echo "    signed ad-hoc with fixed requirement (run Scripts/trust-signing.sh once for the real identity)"
 fi
 codesign --verify --deep --strict "$APP"

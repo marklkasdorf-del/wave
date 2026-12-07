@@ -57,8 +57,12 @@ enum FastPath {
     }
 }
 
-/// ~/Library/Logs/Wave.log (only written while "Show timing" is on).
+/// ~/Library/Logs/Wave.log. Gesture-latency lines are only written while "Show timing" is on;
+/// PANIC lines (SafariPanic, the open-palm panic site) are always written, Show timing or not.
 final class TimingLog: @unchecked Sendable {
+    /// Shared so PANIC lines (SafariPanic) and gesture-latency lines (AppController) interleave
+    /// into the same file through one serial queue instead of two.
+    static let shared = TimingLog()
     private let queue = DispatchQueue(label: "wave.timinglog", qos: .utility)
     private let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Wave.log")
 

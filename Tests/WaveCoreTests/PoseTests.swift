@@ -131,8 +131,8 @@ final class PoseFiringTests: XCTestCase {
         XCTAssertEqual(firstFire(.peace)!, 0.2, accuracy: 0.1)
         XCTAssertEqual(firstFire(.fist)!, 0.2, accuracy: 0.1)
         XCTAssertEqual(firstFire(.three)!, 0.2, accuracy: 0.1)
-        XCTAssertEqual(firstFire(.palm)!, 0.8, accuracy: 0.12)
-        var short = Rig(); short.hold(.palm, 0.5); XCTAssertEqual(short.events, [], "open palm needs a deliberate hold")
+        XCTAssertEqual(firstFire(.palm)!, 0.4, accuracy: 0.1)
+        var short = Rig(); short.hold(.palm, 0.25); XCTAssertEqual(short.events, [], "open palm needs a deliberate hold")
     }
 
     func testPoseTransitionsNeverFireStrayPoses() {
@@ -253,7 +253,7 @@ final class PoseFiringTests: XCTestCase {
     func testOpenPalmProgressRingFillsThenClears() {
         var r = Rig()
         XCTAssertNil(r.engine.palmProgress)
-        r.hold(.palm, 0.4)
+        r.hold(.palm, 0.2)
         let mid = r.engine.palmProgress ?? -1
         XCTAssertGreaterThan(mid, 0.2); XCTAssertLessThan(mid, 0.9)
         r.hold(.fist, 0.2)

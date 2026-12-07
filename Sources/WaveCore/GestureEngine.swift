@@ -101,7 +101,7 @@ public struct GestureEngine: Sendable {
     static let fistHold = 0.25               // ~0.2 s
     static let thumbHold = 0.25              // ~0.2 s, then repeats
     static let thumbRepeat = 0.25            // absolute
-    static let openPalmHold = 1.0            // ~0.8 s: deliberate, it opens the panic site
+    static let openPalmHold = 0.5            // ~0.4 s: deliberate, but the panic site shouldn't crawl to open
     static let thumbReach = 0.5              // thumb tip to index MCP, x hand size: "thumb out"
     static let threeHold = 0.25              // ~0.2 s
     static let callMeHold = 0.25             // ~0.2 s

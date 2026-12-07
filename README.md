@@ -112,13 +112,16 @@ screen, and the menu tells you how to fix it.
 ## The menu
 
 Click the hand icon in the menu bar: an On/Off switch, **Show Camera**, **Gestures**, **Practice**,
-**Teach Wave…**, **Settings…**, **Quit**. Icon: slashed hand = off, filled hand = on (orange = something needs
-attention).
+**Teach Wave…**, **Send feedback…**, **Check for Updates…**, **Settings…**, **Quit**. Icon: slashed hand = off,
+filled hand = on (orange = something needs attention).
 
 ## Privacy
 
 Everything happens on your Mac. Video is processed live by Apple's Vision framework, never saved
-and never sent anywhere. Wave has no network code and no third-party packages.
+and never sent anywhere. The only network use is opt-in: **Check for Updates…** (and a daily
+background check you're asked to allow during setup) talks to a signed update feed over Sparkle,
+and **Send feedback…** opens a local mail draft (app, version, macOS, and Mac model only) addressed
+to the developer — nothing is collected or sent automatically.
 
 ## Troubleshooting
 
@@ -162,6 +165,9 @@ swift test        # pose engine tests (no camera needed)
 # signed with the real "Wave Dev" identity instead of the fixed-requirement fallback.
 ./Scripts/trust-signing.sh
 ```
+
+SwiftPM fetches the pinned Sparkle dependency (for Check for Updates…) on first build; this needs
+network once, then builds offline from the local package cache.
 
 Layout: `Sources/WaveCore` is the pure pose brain (no AppKit/Vision, fully tested);
 `Sources/Wave` is the app (camera, Vision, key / scroll injection, UI).

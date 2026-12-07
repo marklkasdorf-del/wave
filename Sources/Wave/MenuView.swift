@@ -38,6 +38,8 @@ struct MenuView: View {
                 MenuRow(title: "Gestures", symbol: "hand.raised") { controller.showGestures() }
                 MenuRow(title: "Practice", symbol: "target") { controller.showPractice() }
                 MenuRow(title: "Teach Wave…", symbol: "wand.and.stars") { controller.showTeach(kinds: nil, includeRest: true) }
+                MenuRow(title: "Send feedback…", symbol: "envelope") { FeedbackService.shared.open(nil) }
+                MenuRow(title: "Check for Updates…", symbol: "arrow.down.circle") { UpdateService.shared.check() }
                 MenuRow(title: "Settings…", symbol: "gearshape") { controller.showSettings() }
                 Divider().padding(.vertical, 4)
                 MenuRow(title: "Quit \(Brand.name)", symbol: "power") { controller.quit() }

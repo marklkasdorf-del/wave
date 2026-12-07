@@ -11,7 +11,7 @@ final class AppController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     private let tracker = HandTracker()
     private let injector = InputInjector()
     private let live = LiveSettings()
-    private let timingLog = TimingLog()
+    private let timingLog = TimingLog.shared
     private var recorder: FrameRecorder?
     private var lastTimingHUD = Date.distantPast
     private let hud = HUDController()
@@ -35,6 +35,7 @@ final class AppController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     // MARK: Launch
 
     func start() {
+        _ = UpdateService.shared
         setupStatusItem()
         setupPopover()
         wireTracker()
@@ -60,9 +61,20 @@ final class AppController: NSObject, NSWindowDelegate, NSPopoverDelegate {
             if st != .unknown { state.safariAutomation = st }
         }
         if state.safariAutomation == .allowed { state.safariAllowedBefore = true }
+        // Compile the panic site's AppleScript now, off the hot path, so the panic wave never waits on it.
+        if case .openWebsite(let url, _) = state.mapping[.openPalm] { SafariPanic.prewarm(urlString: url) }
         // Show setup whenever something required is missing (re-signing resets permissions) or setup changed.
         if let step = state.onboardingStartStep { showOnboarding(startStep: step) }
-        else { Task { @MainActor in try? await Task.sleep(for: .milliseconds(600)); self.hud.show("✋ \(Brand.name) is \(self.state.isOn ? "on" : "off")", duration: 1.6) } }
+        else {
+            Task { @MainActor in try? await Task.sleep(for: .milliseconds(600)); self.hud.show("✋ \(Brand.name) is \(self.state.isOn ? "on" : "off")", duration: 1.6) }
+            // Cold-launching Safari is the single biggest delay in the panic wave. If automation was
+            // already allowed before and the panic action opens a website, start it quietly now —
+            // never activates, never steals focus, never touches anything of the user's.
+            if !SafariAutomation.isRunning, state.safariAllowedBefore,
+               case .openWebsite = state.mapping[.openPalm] {
+                Task { await SafariAutomation.launchQuietly() }
+            }
+        }
 
         DistributedNotificationCenter.default().addObserver(forName: Notification.Name("com.marklkasdorf.wave.reopen"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.showRunningWindow() }
@@ -98,6 +110,8 @@ final class AppController: NSObject, NSWindowDelegate, NSPopoverDelegate {
         tracker.setWantsLandmarks(activeTeach != nil)
         tracker.setSwapHands(state.swapHands)
         updateIcon()
+        // Re-prewarm in case Settings just changed the panic website; cached, so a no-op otherwise.
+        if case .openWebsite(let url, _) = state.mapping[.openPalm] { SafariPanic.prewarm(urlString: url) }
     }
 
     func restartCamera() {
@@ -220,7 +234,7 @@ final class AppController: NSObject, NSWindowDelegate, NSPopoverDelegate {
                 hud.show("Set a website in \(Brand.name) Settings", duration: 2); return
             }
             flash(state.mapping.hudText(kind), for: kind)
-            openWebsite(url, fullScreen: fullScreen)
+            openWebsite(url, fullScreen: fullScreen, firedAt: Date())
         case .openApp(let path):
             guard !path.isEmpty else { hud.show("Choose an app in \(Brand.name) Settings", duration: 2); return }
             flash(state.mapping.hudText(kind), for: kind)
@@ -250,10 +264,10 @@ final class AppController: NSObject, NSWindowDelegate, NSPopoverDelegate {
     }
 
     /// Opens the website; "Safari full screen" is the panic-wave style (fresh window, never touches others).
-    private func openWebsite(_ url: String, fullScreen: Bool) {
+    private func openWebsite(_ url: String, fullScreen: Bool, firedAt: Date = Date()) {
         if fullScreen {
             Task { @MainActor in
-                let outcome = await SafariPanic.open(urlString: url, fullScreen: true)
+                let outcome = await SafariPanic.open(urlString: url, fullScreen: true, firedAt: firedAt)
                 self.state.panicFellBack = (outcome == .deniedFellBack)
                 if outcome == .deniedFellBack {
                     self.state.safariAutomation = .denied

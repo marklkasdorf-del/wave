@@ -37,48 +37,110 @@ enum SafariAutomation {
 
 /// Opens a URL in a FRESH Safari window and makes that window macOS full screen.
 /// Never quits, closes or hides anything else.
+///
+/// Speed matters here: this is the panic-wave path — a slow-opening tab defeats the point.
+/// Every step is built to get the page on screen, full-size, as fast as possible:
+///  - the AppleScript is compiled once per URL and cached (`prewarm`/`compiledScript`), never
+///    recompiled on the hot path;
+///  - the script creates the document BEFORE activating Safari, so Safari never flashes whatever
+///    window it had before;
+///  - the new window is polled for every ~18 ms (not 100 ms) up to the same ~2 s ceiling;
+///  - the instant it's found, it's snapped to its screen's full frame directly (AXPosition/AXSize) —
+///    that's instant — and ONLY THEN does the (slow, animated) AXFullScreen request go out. The page
+///    is already full-size on screen while that animation finishes.
 @MainActor
 enum SafariPanic {
     enum Outcome { case openedFullScreenRequest, openedPlain, deniedFellBack, failed }
 
+    private static var scripts: [String: NSAppleScript] = [:]
+    /// ~2 s ceiling, polled every ~18 ms instead of the old 100 ms.
+    private static let pollStep = Duration.milliseconds(18)
+    private static let pollTries = 110          // 110 * 18 ms ≈ 2.0 s
+
+    /// Compiles (and caches) this URL's AppleScript ahead of time, off the hot path — call at launch
+    /// and whenever the panic website setting changes. A no-op once that URL is already cached.
+    static func prewarm(urlString: String) {
+        guard let normalized = GestureActionURL.safe(urlString) else { return }
+        _ = compiledScript(for: normalized)
+    }
+
+    /// `make new document` BEFORE `activate`: Safari never flashes an old window first.
+    private static func compiledScript(for normalizedURL: String) -> NSAppleScript? {
+        if let cached = scripts[normalizedURL] { return cached }
+        let source = """
+        tell application "Safari"
+            make new document with properties {URL:"\(normalizedURL)"}
+            activate
+        end tell
+        """
+        guard let script = NSAppleScript(source: source) else { return nil }
+        var err: NSDictionary?
+        script.compileAndReturnError(&err)   // compile now, so executeAndReturnError below is pure execution
+        scripts[normalizedURL] = script
+        return script
+    }
+
     @discardableResult
-    static func open(urlString: String, fullScreen: Bool) async -> Outcome {
+    static func open(urlString: String, fullScreen: Bool, firedAt: Date = Date()) async -> Outcome {
+        func markMs() -> Int { Int(Date().timeIntervalSince(firedAt) * 1000) }
+        var marks: [String] = ["fired=0ms"]
+
         let normalized = GestureActionURL.safe(urlString)
-        guard let normalized, let url = URL(string: normalized) else { return .failed }
+        guard let normalized, let url = URL(string: normalized) else {
+            logTiming(marks, outcome: .failed)
+            return .failed
+        }
 
         let before = windowList()
         var outcome: Outcome = .openedPlain
 
-        let script = """
-        tell application "Safari"
-            activate
-            make new document with properties {URL:"\(normalized)"}
-        end tell
-        """
-        var err: NSDictionary?
-        NSAppleScript(source: script)?.executeAndReturnError(&err)
-        if let err {
-            // Not allowed (-1743) or anything else: still get the page up in Safari, and tell the user why.
-            let code = (err[NSAppleScript.errorNumber] as? Int) ?? 0
+        if let script = compiledScript(for: normalized) {
+            var err: NSDictionary?
+            script.executeAndReturnError(&err)
+            if let err {
+                // Not allowed (-1743) or anything else: still get the page up in Safari, and tell the user why.
+                let code = (err[NSAppleScript.errorNumber] as? Int) ?? 0
+                await openViaWorkspace(url)
+                outcome = (code == -1743) ? .deniedFellBack : .failed
+            }
+        } else {
             await openViaWorkspace(url)
-            outcome = (code == -1743) ? .deniedFellBack : .failed
+            outcome = .failed
+        }
+        marks.append("script=\(markMs())ms")
+
+        guard fullScreen, AXIsProcessTrusted() else {
+            logTiming(marks, outcome: outcome)
+            return outcome
         }
 
-        guard fullScreen, AXIsProcessTrusted() else { return outcome }
-        // Wait (up to ~2 s) for the new window to appear, then put it into full screen.
-        for _ in 0..<20 {
-            try? await Task.sleep(for: .milliseconds(100))
-            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: SafariAutomation.bundleID).first else { continue }
+        // Poll for the new window every ~18 ms (same ~2 s ceiling as before, just much finer-grained).
+        for _ in 0..<pollTries {
+            guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: SafariAutomation.bundleID).first else {
+                try? await Task.sleep(for: pollStep); continue
+            }
             let ax = AXUIElementCreateApplication(app.processIdentifier)
             if let win = newWindow(in: ax, before: before) {
-                if isFullScreen(win) { return .openedFullScreenRequest }
+                marks.append("found=\(markMs())ms")
+                coverInstantly(win)                             // instant: full-size on screen right now
+                marks.append("filled=\(markMs())ms")
+                if isFullScreen(win) {
+                    marks.append("fullscreen=\(markMs())ms")
+                    logTiming(marks, outcome: .openedFullScreenRequest)
+                    return .openedFullScreenRequest
+                }
                 let r = AXUIElementSetAttributeValue(win, "AXFullScreen" as CFString, kCFBooleanTrue)
+                marks.append("fullscreen=\(markMs())ms")
+                logTiming(marks, outcome: .openedFullScreenRequest)
                 if r == .success { return .openedFullScreenRequest }
                 // Attribute refused: fall back to the keyboard shortcut (Control+Command+F) aimed at Safari.
                 sendFullScreenShortcut(pid: app.processIdentifier)
                 return .openedFullScreenRequest
             }
+            try? await Task.sleep(for: pollStep)
         }
+        marks.append("found=timeout(\(markMs())ms)")
+        logTiming(marks, outcome: outcome)
         return outcome
     }
 
@@ -90,6 +152,14 @@ enum SafariPanic {
         } else {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    // MARK: Timing log (always on — ~/Library/Logs/Wave.log, prefix PANIC)
+
+    private static let timingLog = TimingLog.shared
+
+    private static func logTiming(_ marks: [String], outcome: Outcome) {
+        timingLog.write("PANIC \(marks.joined(separator: " ")) outcome=\(outcome)")
     }
 
     // MARK: Accessibility helpers
@@ -131,6 +201,41 @@ enum SafariPanic {
             e?.flags = [.maskControl, .maskCommand]
             e?.postToPid(pid)
         }
+    }
+
+    /// Instantly resizes/repositions the window to cover its screen's full frame — no animation —
+    /// so the page is visible full-size right away, while the (slow) AXFullScreen space transition
+    /// that follows catches up.
+    private static func coverInstantly(_ win: AXUIElement) {
+        guard let (origin, size) = fullFrame(forScreenOf: win) else { return }
+        var pos = origin
+        if let posValue = AXValueCreate(.cgPoint, &pos) {
+            AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posValue)
+        }
+        var sz = size
+        if let sizeValue = AXValueCreate(.cgSize, &sz) {
+            AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeValue)
+        }
+    }
+
+    /// AX position/size are top-left-origin, y-down, relative to the primary screen's top-left.
+    /// NSScreen frames are bottom-left-origin, y-up, in the same shared coordinate space. Converts
+    /// between the two to find which screen the window is on and that screen's full AX frame.
+    private static func fullFrame(forScreenOf win: AXUIElement) -> (origin: CGPoint, size: CGSize)? {
+        guard let primary = NSScreen.screens.first else { return nil }
+        let primaryHeight = primary.frame.height
+
+        var target = NSScreen.main ?? primary
+        var axPos = CGPoint.zero
+        var v: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &v) == .success, let v,
+           CFGetTypeID(v) == AXValueGetTypeID(), AXValueGetValue((v as! AXValue), .cgPoint, &axPos) {
+            let cocoaPoint = CGPoint(x: axPos.x, y: primaryHeight - axPos.y)
+            if let onScreen = NSScreen.screens.first(where: { $0.frame.contains(cocoaPoint) }) { target = onScreen }
+        }
+        let f = target.frame
+        let axOriginY = primaryHeight - (f.origin.y + f.height)
+        return (CGPoint(x: f.origin.x, y: axOriginY), f.size)
     }
 }
 

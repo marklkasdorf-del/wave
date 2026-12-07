@@ -1,5 +1,7 @@
 import AppKit
 
+if MainActor.assumeIsolated({ UpdateProof.runIfRequested() }) { exit(0) }
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let controller = AppController()
